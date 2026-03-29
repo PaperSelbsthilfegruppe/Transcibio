@@ -30,10 +30,7 @@ from src.summarization import (
     summarize_text_map_reduce,
     LMSTUDIO_DEFAULT_URL,
     DEFAULT_LOCAL_MODEL,
-    DEFAULT_SUMMARY_PROMPT_TEMPLATE,
-    PROTOCOL_PROMPT_TEMPLATE,
-    ORDER_PROMPT_TEMPLATE
-
+    render_prompt_editor
 )
 
 # Disable Streamlit's file watcher to prevent PyTorch compatibility errors
@@ -62,6 +59,9 @@ if 'full_transcript_text' not in st.session_state:
     st.session_state.full_transcript_text = None
 if 'audio_processed' not in st.session_state:
      st.session_state.audio_processed = False # Flag to track if processing occurred
+# Add new session state for user consent
+if 'user_consent_given' not in st.session_state:
+    st.session_state.user_consent_given = False
 
 
 # --- Sidebar Configuration ---
@@ -131,39 +131,6 @@ if not lmstudio_url:
 else:
      st.sidebar.caption("Ensure LM Studio is running with the specified model loaded and the server started.")
 
-# Choose the summary type
-st.sidebar.markdown("---")
-st.sidebar.subheader("Summary Type")
-
-summary_method = st.sidebar.selectbox(
-    "Summary Format:",
-    options=[
-        "Default Summary", 
-        "Meeting Protocol", 
-        "Order"
-    ],
-    index=0,
-    help="Choose the format for your summary."
-)
-
-# Map the selection to the actual prompt template
-summary_prompt_map = {
-    "Default Summary": DEFAULT_SUMMARY_PROMPT_TEMPLATE,
-    "Meeting Protocol": PROTOCOL_PROMPT_TEMPLATE,
-    "Order": ORDER_PROMPT_TEMPLATE
-}
-
-# Get the actual prompt template based on selection
-selected_prompt_template = summary_prompt_map[summary_method]
-
-# Show a preview of the selected format
-summary_type_description = {
-    "Default Summary": "A standard comprehensive summary of the content.",
-    "Meeting Protocol": "A structured meeting minutes format with participants, topics, decisions, and key points.",
-    "Order": "Summary of the order."
-}
-st.sidebar.caption(summary_type_description[summary_method])
-
 # Chunking controls
 st.sidebar.markdown("---")
 st.sidebar.subheader("Detail Control (Chunking)")
@@ -200,20 +167,73 @@ if input_method == "Upload File":
         # temp_audio_path_from_input = save_uploaded_file(uploaded_file) # Moved to button logic
 
 elif input_method == "Record Audio":
-    st.info("Click the microphone icon to start recording. Click again to stop.")
-    # Configure the recorder - pauses on silence by default
-    audio_bytes = audiorecorder("Click to Record", "Click to Stop Recording", key="recorder")
-
-    if len(audio_bytes) > 0:  # Check if audio was recorded
-        # Convert AudioSegment to bytes that Streamlit can display
-        buf = io.BytesIO()
-        audio_bytes.export(buf, format="wav")
-        buf.seek(0)
+    # User consent popup for recording
+    if not st.session_state.user_consent_given:
+        st.warning("⚠️ Recording Consent Required")
         
-        # Display the audio
-        st.audio(buf, format="audio/wav")
-        # Save recorded bytes temporarily when processing starts
-        # temp_audio_path_from_input = save_recorded_audio_to_wav(audio_bytes) # Moved to button logic
+        # Create a container for the consent form
+        consent_container = st.container()
+        with consent_container:
+            # Read and display consent content from consent.md
+            try:
+                with open('consent.md', 'r', encoding='utf-8') as f:
+                    consent_content = f.read()
+                st.markdown(consent_content)
+            except FileNotFoundError:
+                st.error("Consent file (consent.md) not found. Please ensure the file exists.")
+                st.stop()
+            
+            # Consent checkboxes - adapted for German consent content
+            st.markdown("---")
+            st.markdown("### Einverständniserklärung / Consent Declaration")
+            
+            research_consent = st.checkbox(
+                "Ich verstehe, dass meine Audiodaten ausschließlich zu Forschungs- und Demonstrationszwecken im Rahmen des Projekts AI Traqc verarbeitet werden."
+                )
+            
+            data_processing_consent = st.checkbox(
+                "Ich bin damit einverstanden, dass meine Audiodaten für automatische Transkription und Zusammenfassung verarbeitet werden."
+                
+            )
+            
+            
+            # Consent button
+            all_consents_given = (research_consent and data_processing_consent)
+            
+            if st.button("Einverstanden / Accept and Continue", type="primary", disabled=not all_consents_given):
+                pass
+            else:
+                if all_consents_given:
+                    st.session_state.user_consent_given = True
+                    st.rerun()
+                else:
+                    st.info("Bitte alle Einverständniserklärungen bestätigen. / Please confirm all consent declarations.")
+                    st.stop()
+    
+    # Only show recording interface if consent is given
+    if st.session_state.user_consent_given:
+        st.success("✅ Recording consent confirmed. You can now record audio.")
+        
+        # Add a button to reset consent if needed
+        if st.button("Reset Consent"):
+            st.session_state.user_consent_given = False
+            st.rerun()
+        
+        st.info("Click the microphone icon to start recording. Click again to stop.")
+        
+        # Configure the recorder - pauses on silence by default
+        audio_bytes = audiorecorder("Click to Record", "Click to Stop Recording", key="recorder")
+
+        if len(audio_bytes) > 0:  # Check if audio was recorded
+            # Convert AudioSegment to bytes that Streamlit can display
+            buf = io.BytesIO()
+            audio_bytes.export(buf, format="wav")
+            buf.seek(0)
+            
+            # Display the audio
+            st.audio(buf, format="audio/wav")
+            # Save recorded bytes temporarily when processing starts
+            # temp_audio_path_from_input = save_recorded_audio_to_wav(audio_bytes) # Moved to button logic
 
 
 # --- Processing Button ---
@@ -317,6 +337,22 @@ if st.session_state.get('audio_processed'):
 if st.session_state.get('audio_processed') and lmstudio_url:
     st.markdown("---")
     st.subheader(f"✍️ Generate Summary (LM Studio: `{local_model_name_input}`) ")
+    
+    # Summary type selection
+    summary_type = st.selectbox(
+        "Summary Type:",
+        options=["default", "protocol", "order"],
+        format_func=lambda x: {
+            "default": "Standard Summary",
+            "protocol": "Protocol",
+            "order": "Order"
+        }[x],
+        key="summary_type_selector",
+        help="Choose the format for your summary."
+    )
+    
+    # Render the prompt editor and get the selected prompt
+    selected_prompt = render_prompt_editor(summary_type)
 
     if st.button(f"Generate Summary"):
         summary_display = st.empty() # Placeholder for summary output
@@ -326,10 +362,10 @@ if st.session_state.get('audio_processed') and lmstudio_url:
             else:
                 with st.spinner(f"Generating summary... (Chunk Size: {chunk_size})"):
                     start_summary_time = time.time()
-                    # In the summarization section where you call summarize_text_map_reduce
+                    # Use the selected/edited prompt from the editor
                     summary_text = summarize_text_map_reduce(
                                     full_text=st.session_state.full_transcript_text,
-                                    SUMMARY_PROMPT_TEMPLATE=selected_prompt_template,  # Use the selected template
+                                    SUMMARY_PROMPT_TEMPLATE=selected_prompt,  # Use custom/default prompt
                                     chunk_size=chunk_size,
                                     chunk_overlap=150,
                                     base_url=lmstudio_url,
